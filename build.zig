@@ -10,6 +10,23 @@ pub fn build(b: *std.Build) void {
         "Force PIC enabled when building the libraries",
     );
 
+    // BoringSSL ships hand-written assembly per platform. The generated
+    // sources vendored here cover linux and apple for every arch, plus
+    // Windows on armv8 -- but x86_64 Windows assembly is emitted as NASM
+    // .asm, which is not vendored and which Zig cannot assemble anyway. Ask
+    // for the portable C implementations there instead; without this the
+    // build links against bcm_* symbols that were never assembled.
+    const needs_no_asm = target.result.os.tag == .windows and target.result.cpu.arch == .x86_64;
+
+    // Applied to every module: OPENSSL_NO_ASM changes struct layouts and
+    // inline function bodies in the public headers, so a partial application
+    // would be an ODR violation across the fips/crypto/ssl boundary.
+    const extra_flags: []const []const u8 = if (needs_no_asm) &.{"-DOPENSSL_NO_ASM"} else &.{};
+    const pki_flags: []const []const u8 = if (needs_no_asm)
+        &.{ "-D_BORINGSSL_LIBPKI_", "-DOPENSSL_NO_ASM" }
+    else
+        &.{"-D_BORINGSSL_LIBPKI_"};
+
     const ssl_source = b.dependency("ssl", .{});
 
     const libfips = blk: {
@@ -23,10 +40,12 @@ pub fn build(b: *std.Build) void {
         mod.addIncludePath(ssl_source.path("include"));
         mod.addCSourceFiles(.{
             .root = ssl_source.path("."),
+            .flags = extra_flags,
             .files = fipsmodule_sources,
         });
         mod.addCSourceFiles(.{
             .root = ssl_source.path("."),
+            .flags = extra_flags,
             .files = generated_fipsmodule_sources,
         });
         break :blk b.addLibrary(.{
@@ -48,10 +67,12 @@ pub fn build(b: *std.Build) void {
         mod.addIncludePath(ssl_source.path("include"));
         mod.addCSourceFiles(.{
             .root = ssl_source.path("."),
+            .flags = extra_flags,
             .files = crypto_sources,
         });
         mod.addCSourceFiles(.{
             .root = ssl_source.path("."),
+            .flags = extra_flags,
             .files = generated_crypto_sources,
         });
 
@@ -74,6 +95,7 @@ pub fn build(b: *std.Build) void {
         mod.addIncludePath(ssl_source.path("include"));
         mod.addCSourceFiles(.{
             .root = ssl_source.path("."),
+            .flags = extra_flags,
             .files = ssl_sources,
         });
         break :blk b.addLibrary(.{
@@ -111,6 +133,7 @@ pub fn build(b: *std.Build) void {
         mod.linkLibrary(libssl);
         mod.addCSourceFiles(.{
             .root = ssl_source.path("."),
+            .flags = extra_flags,
             .files = decrepit_sources,
         });
         break :blk b.addLibrary(.{
@@ -134,7 +157,7 @@ pub fn build(b: *std.Build) void {
         mod.addCSourceFiles(.{
             .root = ssl_source.path("."),
             .files = pki_sources,
-            .flags = &.{"-D_BORINGSSL_LIBPKI_"},
+            .flags = pki_flags,
         });
 
         break :blk b.addLibrary(.{
